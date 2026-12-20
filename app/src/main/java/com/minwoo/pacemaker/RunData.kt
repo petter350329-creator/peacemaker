@@ -127,7 +127,11 @@ object RunRepository {
         val f = File(dir(ctx), "${r.id}.json")
         val tmp = File(dir(ctx), "${r.id}.json.tmp")
         tmp.writeText(r.toJson().toString())
-        tmp.renameTo(f)
+        if (!tmp.renameTo(f)) {
+            // 이름 바꾸기가 실패하면 직접 복사 (이것도 실패하면 예외 → 호출부에서 '저장 실패' 처리)
+            tmp.copyTo(f, overwrite = true)
+            tmp.delete()
+        }
     }
 
     fun list(ctx: Context): List<RunRecord> =

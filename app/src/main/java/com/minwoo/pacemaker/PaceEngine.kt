@@ -259,7 +259,8 @@ class PaceEngine(
             else -> "${m.roundToInt()}미터"
         }
 
-        /** km/h → 분:초/km */
-        fun paceStr(kmh: Double): String = fmtClock(3600.0 / kmh)
+        /** km/h → 분:초/km (멈춰 있거나 너무 느리면 "--:--") */
+        fun paceStr(kmh: Double): String =
+            if (!kmh.isFinite() || kmh < 1.0) "--:--" else fmtClock(3600.0 / kmh)
     }
 }

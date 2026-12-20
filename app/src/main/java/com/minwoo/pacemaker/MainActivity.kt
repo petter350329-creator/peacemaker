@@ -85,16 +85,33 @@ class MainActivity : ComponentActivity() {
     fun hasLocationPermission() =
         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** 이번 실행에서 위치 권한을 한 번이라도 요청했는지 */
+    private var locationAsked = false
+
     fun askPermissions() {
         val need = mutableListOf<String>()
         if (!hasLocationPermission()) {
             need += Manifest.permission.ACCESS_FINE_LOCATION
             need += Manifest.permission.ACCESS_COARSE_LOCATION
+            locationAsked = true
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) need += Manifest.permission.POST_NOTIFICATIONS
         if (need.isNotEmpty()) permLauncher.launch(need.toTypedArray())
+    }
+
+    /**
+     * 출발 버튼에서 호출. GPS 속도 측정엔 '정확한 위치'가 필요한데,
+     * 대략적 위치만 줬거나 '다시 묻지 않음'이면 요청 창이 안 떠서 버튼이 아무 반응 없음 → 설정 화면으로 안내.
+     */
+    fun requestLocationForRun() {
+        if (locationAsked && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            Toast.makeText(this, "속도 측정에 '정확한 위치' 권한이 필요해요. 설정 > 권한 > 위치에서 켜 주세요", Toast.LENGTH_LONG).show()
+            try {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {}
+        } else askPermissions()
     }
 
     fun isIgnoringBattery(): Boolean =
@@ -229,7 +246,7 @@ private fun App() {
                             onMain = {
                                 when (RunState.phase) {
                                     RunState.Phase.IDLE -> {
-                                        if (!act.hasLocationPermission()) act.askPermissions()
+                                        if (!act.hasLocationPermission()) act.requestLocationForRun()
                                         else RunService.send(act, RunService.ACTION_PREPARE)
                                     }
                                     RunState.Phase.FINISHED ->

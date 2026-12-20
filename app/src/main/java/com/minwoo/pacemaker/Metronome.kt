@@ -62,6 +62,8 @@ object MetronomeState {
 class MetronomeEngine {
     private val sr = 48000
     @Volatile private var running = false
+    /** 시작할 때마다 바뀜 → 정지 직후 다시 켜도 이전 소리 루프는 확실히 끝남 */
+    @Volatile private var generation = 0
     private var thread: Thread? = null
 
     // 귀가 잘 듣는 2~3kHz 대역 + 짧은 '딱' 소리(노이즈)로 음악 위에서도 잘 들리게
@@ -91,7 +93,8 @@ class MetronomeEngine {
     fun start() {
         if (running) return
         running = true
-        thread = Thread({ loop() }, "metronome").apply {
+        val gen = ++generation
+        thread = Thread({ loop(gen) }, "metronome").apply {
             priority = Thread.MAX_PRIORITY
             start()
         }
@@ -99,11 +102,12 @@ class MetronomeEngine {
 
     fun stop() {
         running = false
+        generation++
         thread?.join(500)
         thread = null
     }
 
-    private fun loop() {
+    private fun loop(gen: Int) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val builder = AudioTrack.Builder()
@@ -123,7 +127,7 @@ class MetronomeEngine {
             .setBufferSizeInBytes(max(minBuf, sr / 20 * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
         if (Build.VERSION.SDK_INT >= 26) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-        val track = try { builder.build() } catch (e: Exception) { running = false; return }
+        val track = try { builder.build() } catch (e: Exception) { if (gen == generation) running = false; return }
 
         val chunk = sr / 100 // 10ms
         val buf = ShortArray(chunk)
@@ -133,7 +137,7 @@ class MetronomeEngine {
         var beatIndex = 0L
         try {
             track.play()
-            while (running) {
+            while (running && gen == generation) {
                 val vol = MetronomeState.volume
                 for (i in 0 until chunk) {
                     if (untilBeat <= 0.0) {
@@ -190,7 +194,10 @@ class MetronomeService : Service() {
                     .build()
             )
             .setWillPauseWhenDucked(false)
-            .setOnAudioFocusChangeListener { }
+            .setOnAudioFocusChangeListener { change ->
+                // 다른 앱이 포커스를 완전히 가져가면 더 이상 쥐고 있지 않음 → 다음 syncDuck 때 다시 요청
+                if (change == android.media.AudioManager.AUDIOFOCUS_LOSS) focusHeld = false
+            }
             .build()
     }
 
