@@ -55,6 +55,7 @@ class RunService : Service() {
     private var gpsReadyAnnounced = false
     private var utteranceSeq = 0
     private var stopped = false
+    private var lastAutoSaveMs = 0L
 
     private val speechAttrs: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -79,7 +80,9 @@ class RunService : Service() {
 
     private val ticker = object : Runnable {
         override fun run() {
-            RunState.engine?.tick(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            RunState.engine?.tick(now)
+            autoSave(now)
             updateNotification()
             handler.postDelayed(this, 1000)
         }
@@ -143,7 +146,8 @@ class RunService : Service() {
         if (wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pacemaker:run")
-                .apply { acquire(3 * 60 * 60 * 1000L) }
+                // 목표 42km를 시속 6km로 뛰면 7시간 → 넉넉히 10시간 (종료 시 바로 해제됨)
+                .apply { acquire(10 * 60 * 60 * 1000L) }
         }
         RunState.engine = PaceEngine(RunState.targetKmh, RunState.goalKm * 1000.0, quietMode = RunState.quietMode)
         RunState.phase = RunState.Phase.PREPARING
@@ -167,6 +171,7 @@ class RunService : Service() {
         val now = System.currentTimeMillis()
         e.start(now)
         RunState.startMs = now
+        lastAutoSaveMs = now
         RunState.initialTargetKmh = RunState.targetKmh
         RunState.lastSavedId = null
         RunState.clearTrack()
@@ -224,22 +229,37 @@ class RunService : Service() {
     private fun saveRecord(finished: Boolean) {
         val e = RunState.engine ?: return
         if (e.distanceM < 50) return
-        val rec = RunRecord(
-            id = RunState.startMs,
-            goalM = e.goalM,
-            distanceM = e.distanceM,
-            durationS = e.elapsedS,
-            diffS = e.diffS,
-            initialTargetKmh = RunState.initialTargetKmh,
-            finished = finished,
-            points = RunState.trackSnapshot(),
-        )
+        val rec = makeRecord(e, finished)
         try {
             RunRepository.save(this, rec)
             RunState.lastSavedId = rec.id
         } catch (ex: Exception) {
             RunState.lastMessage = "기록 저장 실패: ${ex.message}"
         }
+    }
+
+    private fun makeRecord(e: PaceEngine, finished: Boolean) = RunRecord(
+        id = RunState.startMs,
+        goalM = e.goalM,
+        distanceM = e.distanceM,
+        durationS = e.elapsedS,
+        diffS = e.diffS,
+        initialTargetKmh = RunState.initialTargetKmh,
+        finished = finished,
+        points = RunState.trackSnapshot(),
+    )
+
+    /**
+     * 달리는 중 1분마다 임시 저장(같은 id라 끝날 때 최종본으로 덮어씀).
+     * 화면 꺼진 채 시스템이 앱을 강제로 끝내면 onDestroy가 안 불려서 기록이 통째로 사라질 수 있음.
+     */
+    private fun autoSave(now: Long) {
+        if (RunState.phase != RunState.Phase.RUNNING) return
+        if (now - lastAutoSaveMs < 60_000L) return
+        lastAutoSaveMs = now
+        val e = RunState.engine ?: return
+        if (e.distanceM < 50) return
+        try { RunRepository.save(this, makeRecord(e, finished = false)) } catch (_: Exception) {}
     }
 
     private fun speak(text: String) {
@@ -249,7 +269,9 @@ class RunService : Service() {
         if (pendingUtterances == 0) audioManager.requestAudioFocus(focusRequest)
         pendingUtterances++
         val params = Bundle()
-        t.speak(text, TextToSpeech.QUEUE_ADD, params, "u${utteranceSeq++}")
+        val result = t.speak(text, TextToSpeech.QUEUE_ADD, params, "u${utteranceSeq++}")
+        // 요청 자체가 실패하면 완료 콜백이 안 와서 음악이 계속 작게(덕킹) 남음 → 바로 정리
+        if (result != TextToSpeech.SUCCESS) utteranceFinished()
     }
 
     private fun utteranceFinished() {
